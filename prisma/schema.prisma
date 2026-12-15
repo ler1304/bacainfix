@@ -1,0 +1,82 @@
+// ============================================================
+// LibraDigital — Database Schema Definition (Prisma)
+// ============================================================
+// Run 'npx prisma db push' to apply this schema to your PostgreSQL database.
+// Run 'npx prisma generate' to generate the TS Client.
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_DATABASE_URL")
+  extensions = [vector] // Enable vector extension for RAG search
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"] // Enable extensions preview
+}
+
+// ── User Accounts ───────────────────────────────────────────
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String   // Hashed password
+  role      String   // "librarian" | "free_user" | "basic_member" | "premium_member"
+  avatarUrl String?
+  createdAt DateTime @default(now())
+  isBlocked Boolean  @default(false)
+  
+  // Relations
+  logs      LogEvent[]
+}
+
+// ── Library Books ───────────────────────────────────────────
+model Book {
+  id           Int         @id @default(autoincrement())
+  judul        String
+  penulis      String
+  kategori     String
+  cover        String      // Emoji character or image URL
+  coverColor   String?     // Tailwind cover color class
+  coverBgColor String?     // Tailwind background color class
+  type         String      // "ebook" | "print" | "both"
+  reads        Int         @default(0)
+  downloads    Int         @default(0)
+  sinopsisAI   String      @db.VarChar(2000)
+  hargaCetak   Int
+  konten       String[]    // Chapters or pages split as paragraph text array
+  createdAt    DateTime    @default(now())
+  isPublished  Boolean     @default(false)
+  status       String      @default("draft") // "draft" | "diproses AI" | "published"
+  tier         String      @default("free") // "free" | "basic" | "premium"
+  
+  // Relations
+  chunks       BookChunk[]
+  logs         LogEvent[]
+}
+
+// ── Book Chunks for Vector Search (RAG) ─────────────────────
+model BookChunk {
+  id         String                      @id @default(uuid())
+  bookId     Int
+  book       Book                        @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  chunkIndex Int
+  content    String                      @db.Text
+  
+  // 1536 is standard dimension for OpenAI text-embedding-3-small
+  // Specify that it uses vector type from pgvector extension
+  embedding  Unsupported("vector(1536)")?
+}
+
+// ── System Logs & Telemetry ─────────────────────────────────
+model LogEvent {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookId    Int?
+  book      Book?    @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  eventType String   // "page_view" | "book_read" | "book_download" | "book_purchase" | "ai_query"
+  metadata  Json?    // Optional key-value metadata
+  timestamp DateTime @default(now())
+}
