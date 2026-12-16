@@ -233,6 +233,14 @@ export async function POST(request: Request) {
       );
     }
 
+    // Di Vercel folder public/ tidak bisa ditulisi, jadi Supabase Storage wajib ada.
+    if (!supabase && process.env.VERCEL) {
+      return NextResponse.json(
+        { success: false, message: "Supabase Storage belum diatur di Vercel (NEXT_PUBLIC_SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY)." },
+        { status: 500 }
+      );
+    }
+
     // 1. Convert PDF to buffer for saving
     const arrayBuffer = await pdfFile.arrayBuffer();
     const pdfBuffer = Buffer.from(arrayBuffer);
@@ -273,68 +281,36 @@ export async function POST(request: Request) {
       },
     });
 
-    // 4. Save files locally in public directory for fallback access
-    const booksDir = path.join(process.cwd(), "public", "books");
-    const coversDir = path.join(process.cwd(), "public", "covers");
-
-    if (!fs.existsSync(booksDir)) fs.mkdirSync(booksDir, { recursive: true });
-    if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir, { recursive: true });
-
-    const pdfPath = path.join(booksDir, `book-${newBook.id}.pdf`);
-    fs.writeFileSync(pdfPath, pdfBuffer);
-
-    // 5. Optional Supabase Storage (only when configured in env); local files above are always kept
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    let finalPdfUrl = `/books/book-${newBook.id}.pdf`;
-    let finalCoverUrl = coverFile ? `/covers/book-${newBook.id}.png` : null;
-
-    if (supabase) {
-      try {
-        console.log(`Uploading book-${newBook.id}.pdf to Supabase Storage books bucket...`);
-        const { error: pdfError } = await supabase.storage
-          .from("books")
-          .upload(`book-${newBook.id}.pdf`, pdfBuffer, {
-            contentType: "application/pdf",
-            upsert: true,
-          });
-
-        if (pdfError) {
-          console.error("Supabase PDF upload error:", pdfError.message);
-        } else {
-          finalPdfUrl = `${supabaseUrl}/storage/v1/object/public/books/book-${newBook.id}.pdf`;
-          console.log("Supabase PDF uploaded successfully:", finalPdfUrl);
-        }
-      } catch (supErr) {
-        console.error("Failed uploading PDF to Supabase Storage:", supErr);
-      }
-    }
-
-    if (coverFile) {
-      const coverArrayBuffer = await coverFile.arrayBuffer();
-      const coverBuffer = Buffer.from(coverArrayBuffer);
-      const coverPath = path.join(coversDir, `book-${newBook.id}.png`);
-      fs.writeFileSync(coverPath, coverBuffer);
-
+    // 4. Simpan berkas: Supabase Storage kalau diatur, selain itu folder public/ lokal
+    const saveFile = async (folder: string, name: string, storageName: string, data: Buffer, contentType: string) => {
       if (supabase) {
-        try {
-          console.log(`Uploading cover-${newBook.id}.png to Supabase Storage books bucket...`);
-          const { error: coverError } = await supabase.storage
-            .from("books")
-            .upload(`cover-${newBook.id}.png`, coverBuffer, {
-              contentType: "image/png",
-              upsert: true,
-            });
-
-          if (coverError) {
-            console.error("Supabase Cover upload error:", coverError.message);
-          } else {
-            finalCoverUrl = `${supabaseUrl}/storage/v1/object/public/books/cover-${newBook.id}.png`;
-            console.log("Supabase Cover uploaded successfully:", finalCoverUrl);
-          }
-        } catch (supErr) {
-          console.error("Failed uploading Cover to Supabase Storage:", supErr);
-        }
+        const { error } = await supabase.storage
+          .from("books")
+          .upload(storageName, data, { contentType, upsert: true });
+        if (error) throw new Error(`Gagal menyimpan ${storageName} ke Supabase Storage: ${error.message}`);
+        return supabase.storage.from("books").getPublicUrl(storageName).data.publicUrl;
       }
+
+      const dir = path.join(process.cwd(), "public", folder);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, name), data);
+      return `/${folder}/${name}`;
+    };
+
+    let finalPdfUrl: string;
+    let finalCoverUrl: string | null = null;
+
+    try {
+      finalPdfUrl = await saveFile("books", `book-${newBook.id}.pdf`, `book-${newBook.id}.pdf`, pdfBuffer, "application/pdf");
+
+      if (coverFile) {
+        const coverBuffer = Buffer.from(await coverFile.arrayBuffer());
+        finalCoverUrl = await saveFile("covers", `book-${newBook.id}.png`, `cover-${newBook.id}.png`, coverBuffer, "image/png");
+      }
+    } catch (saveError) {
+      // Jangan tinggalkan draf tanpa berkas
+      await prisma.book.delete({ where: { id: newBook.id } });
+      throw saveError;
     }
 
     // 6. Update database record with cover/pdf URLs

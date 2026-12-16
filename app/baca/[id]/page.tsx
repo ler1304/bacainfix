@@ -49,11 +49,17 @@ export default function BacaPage() {
     getBookById(bookId, session.role ?? undefined)
       .then(setBook)
       .catch(() => setBook(null));
-    // PDF hanya dari folder lokal public/books.
-    const local = `/books/book-${bookId}.pdf`;
-    fetch(local, { method: "HEAD" })
-      .then((r) => setPdfUrl(r.ok ? local : ""))
-      .catch(() => setPdfUrl(""));
+    // Cari PDF di folder public/books dulu, lalu di Supabase Storage (buku hasil unggahan).
+    const sources = [`/books/book-${bookId}.pdf`];
+    const storage = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (storage) sources.push(`${storage}/storage/v1/object/public/books/book-${bookId}.pdf`);
+    (async () => {
+      for (const url of sources) {
+        const found = await fetch(url, { method: "HEAD" }).then((r) => r.ok, () => false);
+        if (found) return setPdfUrl(url);
+      }
+      setPdfUrl("");
+    })();
     if (!tracked.current) {
       tracked.current = true;
       trackReading(session.id, bookId).catch(() => {});

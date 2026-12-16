@@ -74,6 +74,7 @@ export function UploadForm({ onDone }: { onDone: () => void }) {
       form.append("text", text);
       if (cover) form.append("cover", cover, "cover.png");
       const res = await fetch("/api/books/upload", { method: "POST", body: form });
+      if (res.status === 413) throw new Error("PDF terlalu besar. Batas unggahan di Vercel sekitar 4,5 MB.");
       const json = await res.json();
       if (!json.success) throw new Error(json.message || "Unggahan gagal.");
       const id: number = json.data.id;
